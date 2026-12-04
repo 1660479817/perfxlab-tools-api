@@ -1,0 +1,279 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>实时语音演示 · 会议记录 / 实时转翻 / 快问快答</title>
+  <link rel="stylesheet" href="styles.css?v=47">
+</head>
+<body>
+  <div class="backdrop" aria-hidden="true">
+    <span class="orb orb-a"></span>
+    <span class="orb orb-b"></span>
+    <span class="orb orb-c"></span>
+    <span class="grid"></span>
+  </div>
+
+  <div class="app">
+    <aside class="rail">
+      <div class="brand">
+        <span class="brand-mark">R</span>
+        <span class="brand-word">RTC<i>STUDIO</i></span>
+      </div>
+
+      <nav class="tabs" role="tablist" aria-label="演示场景">
+        <button class="tab active" data-tab="meeting" role="tab">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h11M4 18h8"/><circle cx="19.5" cy="17.5" r="2.5"/></svg>
+          <span>会议记录</span>
+        </button>
+        <button class="tab" data-tab="translate" role="tab">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h9M7.5 6v2c0 3-1.6 5.4-4 6.5"/><path d="M5 9.5c.9 2.2 2.4 3.8 4.5 4.7"/><path d="M13 20l3.8-9 3.8 9"/><path d="M14.3 17h5"/></svg>
+          <span>实时转翻</span>
+        </button>
+        <button class="tab" data-tab="qa" role="tab">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a8 8 0 0 1-8 8H5l-2 2V12a8 8 0 0 1 8-8h2a8 8 0 0 1 8 8Z"/><path d="M9.5 11.5a2.5 2.5 0 0 1 4.9.7c0 1.6-2.4 1.7-2.4 3.1"/><circle cx="12" cy="17.4" r=".6" fill="currentColor" stroke="none"/></svg>
+          <span>快问快答</span>
+        </button>
+      </nav>
+
+      <div class="rail-foot">
+        <span id="connBadge" class="conn-badge"><i></i><span id="connText">未连接</span></span>
+        <button id="settingsBtn" class="rail-btn" title="连接设置">设置</button>
+      </div>
+    </aside>
+
+    <div class="stage">
+      <header class="stage-bar">
+        <div class="stage-meta">
+          <p class="eyebrow">REAL-TIME VOICE · ASR / LLM / TTS</p>
+          <h1>实时语音演示</h1>
+        </div>
+        <div class="stage-tools">
+          <div class="pipeline" id="pipeline" title="当前调用的模块">
+            <span class="chip" data-leg="asr">ASR</span>
+            <span class="arrow">→</span>
+            <span class="chip" data-leg="llm">LLM</span>
+            <span class="arrow">→</span>
+            <span class="chip" data-leg="tts">TTS</span>
+          </div>
+          <button id="dockToggle" class="tool-btn">隐藏控制 <kbd>H</kbd></button>
+          <button id="cinemaBtn" class="tool-btn">录屏模式 <kbd>C</kbd></button>
+        </div>
+      </header>
+
+      <main>
+        <!-- ===================== 会议记录 ===================== -->
+        <section id="panel-meeting" class="panel active" role="tabpanel">
+          <div class="layout layout-meeting">
+            <!-- 投屏视频占位：播放器动画，模拟正在播放；后续把视频放进 #meetVideo 即可 -->
+            <div class="card video-card">
+              <div class="video-slot" id="meetVideo">
+                <div class="player-anim" aria-hidden="true">
+                  <span class="pa-glow"></span>
+                  <span class="pa-live"><i></i>LIVE</span>
+                  <span class="pa-spec"></span>
+                  <span class="pa-spec pa-spec-mirror"></span>
+                  <span class="pa-sheen"></span>
+                  <span class="pa-progress"><span></span></span>
+                </div>
+              </div>
+            </div>
+
+            <div class="card transcript-card">
+              <div class="card-head">
+                <div class="head-title">
+                  <span class="dot"></span>
+                  <h2>实时转写</h2>
+                </div>
+                <div class="head-meta">
+                  <time id="meetTimer" class="timer">00:00</time>
+                  <span id="meetCount" class="pill">0 段</span>
+                </div>
+              </div>
+              <div id="meetTranscript" class="transcript">
+                <div class="empty">点击下方「开始记录」，说话内容会实时出现在这里。</div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ===================== 实时转翻 ===================== -->
+        <section id="panel-translate" class="panel" role="tabpanel">
+          <div class="layout layout-translate">
+            <!-- 投屏视频占位：播放器动画，模拟正在播放；后续把视频放进 #trVideo 即可 -->
+            <div class="card video-card">
+              <div class="video-slot" id="trVideo">
+                <div class="player-anim" aria-hidden="true">
+                  <span class="pa-glow"></span>
+                  <span class="pa-live"><i></i>LIVE</span>
+                  <span class="pa-spec"></span>
+                  <span class="pa-spec pa-spec-mirror"></span>
+                  <span class="pa-sheen"></span>
+                  <span class="pa-progress"><span></span></span>
+                </div>
+              </div>
+            </div>
+
+            <div class="card subtitle-card">
+              <div class="card-head">
+                <div class="head-title">
+                  <span class="dot"></span>
+                  <h2>双语字幕</h2>
+                </div>
+                <div class="lang-badge">
+                  <span id="srcBadge">中文</span>
+                  <i>→</i>
+                  <span id="dstBadge">English</span>
+                </div>
+                <span id="trPairCount" class="pill">0 句</span>
+              </div>
+              <div id="trSubs" class="subs">
+                <div class="empty">说话后，这里会显示中文与对应的英文译文。</div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ===================== 快问快答 ===================== -->
+        <section id="panel-qa" class="panel" role="tabpanel">
+          <div class="layout layout-qa">
+            <div class="card qa-card">
+              <div class="card-head">
+                <div class="head-title">
+                  <span class="dot"></span>
+                  <h2>对话</h2>
+                </div>
+                <span id="qaMeta" class="pill">0 轮</span>
+              </div>
+              <div id="qaMessages" class="qa-messages">
+                <div class="empty">问点什么吧，比如「明天天气怎么样？」</div>
+              </div>
+              <div class="qa-input-row">
+                <input id="qaInput" type="text" placeholder="输入问题，回车发送" autocomplete="off">
+                <button id="qaSend" class="btn primary">发送</button>
+                <button id="qaMic" class="btn">语音提问</button>
+                <button id="qaStop" class="btn danger" disabled>停止</button>
+              </div>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- ===================== 底部控制台（跟随标签切换） ===================== -->
+  <aside class="dock" data-dock="meeting">
+    <div class="dock-main">
+      <div class="dock-stats">
+        <span class="dock-label">状态</span>
+        <b id="meetState">待开始</b>
+        <div class="meter"><div id="meetMeter" class="meter-fill"></div></div>
+      </div>
+      <div class="dock-actions">
+        <button id="meetStart" class="btn primary">开始记录</button>
+        <button id="meetStop" class="btn danger" disabled>结束记录</button>
+        <button id="meetSample" class="btn">示例音频</button>
+        <label class="switch"><input type="checkbox" id="meetLowLatency" checked> 低延迟定稿</label>
+        <span class="vsep"></span>
+        <button id="meetClear" class="btn ghost">清屏</button>
+        <button id="meetExport" class="btn ghost" disabled>导出 Markdown</button>
+      </div>
+    </div>
+    <p class="hint small" id="meetSecureHint"></p>
+  </aside>
+
+  <aside class="dock" data-dock="translate">
+    <div class="dock-main">
+      <div class="dock-stats">
+        <span class="dock-label">状态</span>
+        <b id="trState">待开始</b>
+        <div class="meter"><div id="trMeter" class="meter-fill"></div></div>
+      </div>
+      <div class="dock-actions">
+        <label class="mini-field">源
+          <select id="srcLang">
+            <option value="auto" selected>自动识别</option>
+            <option value="zh">中文</option>
+            <option value="en">English</option>
+            <option value="ja">日本語</option>
+            <option value="ko">한국어</option>
+          </select>
+        </label>
+        <label class="mini-field">到
+          <select id="dstLang">
+            <option value="en" selected>English</option>
+            <option value="zh">中文</option>
+            <option value="ja">日本語</option>
+            <option value="ko">한국어</option>
+          </select>
+        </label>
+        <button id="trStart" class="btn primary">开始</button>
+        <button id="trStop" class="btn danger" disabled>停止</button>
+        <button id="trCommit" class="btn ghost" disabled>提交本句</button>
+        <button id="trSample" class="btn">示例音频</button>
+        <label class="switch"><input type="checkbox" id="autoCommit" checked> 自动断句</label>
+        <label class="switch"><input type="checkbox" id="speakOut"> 朗读译文</label>
+        <button id="trClear" class="btn ghost">清屏</button>
+      </div>
+    </div>
+    <div class="dock-sub">
+      <label class="label" for="trText">文本输入</label>
+      <div class="inline-input">
+        <input id="trText" type="text" placeholder="没有麦克风也可以：输入一句话，回车翻译">
+        <button id="trSend" class="btn small">翻译</button>
+      </div>
+    </div>
+    <p class="hint small" id="trSecureHint"></p>
+  </aside>
+
+  <aside class="dock" data-dock="qa">
+    <div class="dock-main">
+      <div class="dock-stats">
+        <span class="dock-label">状态</span>
+        <b id="qaState">待提问</b>
+      </div>
+      <div class="dock-actions">
+        <label class="mini-field">城市
+          <input id="qaCity" type="text" value="长沙" placeholder="如：长沙、北京">
+        </label>
+        <label class="mini-field">回答
+          <select id="qaLength">
+            <option value="brief">简洁（1–3 句）</option>
+            <option value="normal" selected>标准（3–4 句）</option>
+            <option value="detail">详细（尽量完整）</option>
+          </select>
+        </label>
+        <label class="switch"><input type="checkbox" id="qaSpeak" checked> 语音回答</label>
+        <button id="qaClear" class="btn ghost">清空对话</button>
+        <button id="qaVoiceSample" class="btn">示例语音提问</button>
+        <button id="qaTtsStop" class="btn ghost" disabled>停止朗读</button>
+      </div>
+    </div>
+    <details class="dock-more">
+      <summary>预置知识 / 提示词</summary>
+      <label class="switch"><input type="checkbox" id="qaUseKb" checked> 启用预置知识</label>
+      <textarea id="qaKnowledge" rows="8" spellcheck="false"></textarea>
+      <button id="qaKbReset" class="btn ghost small">恢复默认</button>
+    </details>
+    <p class="hint small" id="qaSecureHint"></p>
+  </aside>
+
+  <button id="cinemaExit" class="cinema-exit" type="button">退出录屏模式</button>
+
+  <dialog id="settingsDialog" class="dialog">
+    <form method="dialog">
+      <h2>连接设置</h2>
+      <label class="label" for="apiKeyInput">API Key</label>
+      <input id="apiKeyInput" type="text" autocomplete="off" spellcheck="false" placeholder="请填写部署方提供的 API Key">
+      <p class="hint small">WebSocket：<code id="wsPreview"></code></p>
+      <p class="hint small">页面经同源 nginx 反代到后端 <code>/v1/tools</code> 接口，浏览器不直接访问后端端口。</p>
+      <div class="dialog-actions">
+        <button value="cancel" class="btn ghost">取消</button>
+        <button id="saveSettings" value="save" class="btn primary">保存</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script src="app.js?v=47"></script>
+</body>
+</html>
