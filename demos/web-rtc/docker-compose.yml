@@ -1,8 +1,0 @@
-services:
-  rtc-demo:
-    build: .
-    image: rtc-demo:local
-    container_name: rtc-demo
-    restart: unless-stopped
-    # 后端默认只监听回环地址（示例 8088），容器用 host 网络才能反代到它
-    network_mode: host

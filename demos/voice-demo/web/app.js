@@ -1,5 +1,5 @@
 /* RTC Demo：会议记录（纯 ASR）+ 实时转翻（ASR → LLM → 可选 TTS）
- * 协议：ws(s)://<同源>/v1/tools/rtc?codec=pcm&rate=16000
+ * 协议：ws(s)://<同源或 config.js 的 backendBaseUrl>/v1/tools/rtc?codec=pcm&rate=16000
  * 鉴权：WebSocket 子协议 bearer.<key>
  */
 (() => {
@@ -8,8 +8,22 @@
   const $ = (sel, root = document) => root.querySelector(sel);
   const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
 
+  // 运行时配置：由 web/config.js 注入，部署方直接改配置文件即可
+  const CFG = window.RTC_DEMO_CONFIG || {};
   const LS_KEY = 'rtc-demo-api-key';
-  const store = { apiKey: localStorage.getItem(LS_KEY) || '' };
+  const store = { apiKey: localStorage.getItem(LS_KEY) || CFG.apiKey || '' };
+
+  // RTC 服务地址：优先用 config.js 的 backendBaseUrl，否则走页面同源反代
+  function rtcBaseUrl() {
+    const raw = String(CFG.backendBaseUrl || '').trim().replace(/\/+$/, '');
+    if (/^https:\/\//i.test(raw)) return raw.replace(/^https/i, 'wss');
+    if (/^http:\/\//i.test(raw)) return raw.replace(/^http/i, 'ws');
+    if (raw) return raw;
+    const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    return `${proto}//${location.host}`;
+  }
+
+  const RTC_PATH = String(CFG.rtcPath || '/v1/tools/rtc');
 
   // 上行参数：16 kHz、s16le、单声道。100 ms 一包，比 200 ms 少一半缓冲延迟。
   const PCM_RATE = 16000;
@@ -301,8 +315,7 @@
     }
 
     connect() {
-      const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-      let url = `${proto}//${location.host}/v1/tools/rtc?codec=pcm&rate=16000`;
+      let url = `${rtcBaseUrl()}${RTC_PATH}?codec=pcm&rate=16000`;
       if (this.language && this.language !== 'auto') {
         url += `&language=${encodeURIComponent(this.language)}`;
       }
@@ -1764,7 +1777,7 @@
           input: 'text',
           output: 'audio',
           bypass_llm: true,
-          voice_id: 'vivian',
+          voice_id: CFG.voiceId || 'vivian',
           language: 'zh',
           history: false,
           memory: false,
@@ -2333,8 +2346,7 @@
     const input = $('#apiKeyInput');
     $('#settingsBtn').addEventListener('click', () => {
       input.value = store.apiKey;
-      const proto = location.protocol === 'https:' ? 'wss' : 'ws';
-      $('#wsPreview').textContent = `${proto}://${location.host}/v1/tools/rtc`;
+      $('#wsPreview').textContent = `${rtcBaseUrl()}${RTC_PATH}`;
       dlg.showModal();
     });
     $('#saveSettings').addEventListener('click', (ev) => {

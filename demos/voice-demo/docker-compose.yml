@@ -1,0 +1,15 @@
+services:
+  rtc-demo:
+    build: .
+    image: rtc-demo:local
+    container_name: rtc-demo
+    restart: unless-stopped
+    # RTC 服务默认只监听回环地址（示例 8088），容器用 host 网络才能反代到它
+    network_mode: host
+    environment:
+      # RTC 服务地址（host:port）
+      RTC_BACKEND: ${RTC_BACKEND:-127.0.0.1:8088}
+      # 页面监听端口
+      RTC_HTTP_PORT: ${RTC_HTTP_PORT:-8098}
+      RTC_HTTPS_PORT: ${RTC_HTTPS_PORT:-8443}
+      NGINX_ENVSUBST_FILTER: "^RTC_"

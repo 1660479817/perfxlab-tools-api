@@ -1,282 +1,338 @@
 ---
-title: TTS 语音合成接口
+title: TTS 语音合成接口（CustomVoice）
 status: stable
 audience: 调用方（端侧客户端 / 主 Agent）
 ---
 
-# TTS 语音合成
+# TTS 语音合成（CustomVoice）
 
-`/v1/tools/tts` 提供文本转语音，有两条互补路径：
+`/v1/audio/speech` 基于 `Qwen3-TTS-12Hz-1.7B-CustomVoice` 提供预置音色的文本转语音，
+支持非流式、HTTP 流式与 SSE 三种返回方式，另有批量合成与音色管理接口。
 
-| 路径 | 端点 | 形态 | 适用场景 |
-| --- | --- | --- | --- |
-| 路径 A（整段合成） | `POST /v1/tools/tts` | 一次提交文本 → 一次返回完整 WAV | 离线批注、一次性朗读、下载音频 |
-| 路径 B（实时流式） | `WebSocket /v1/tools/tts` | 增量喂文本 → 按句流式吐音频帧 | 对话播报、长文本边生成边播放 |
+> 本接口是模型服务原生接口，默认**无鉴权**。对外部署时应经带鉴权的反向代理暴露，
+> 或仅在内网使用。需要「ASR → LLM → TTS」完整语音链路时，请使用组合虚拟模型
+> `/v1/tools/rtc`。
 
-两条路径共享同一套音色、语速、语言与计费口径，但**格式语义不同**：路径 A 固定输出 WAV 快照；
-路径 B 协商 `pcm` / `opus` 并按句流式下发。
+## 1. 基本约定
 
-## 1. 定位与边界
-
-`/tts` 是**无状态**的语音合成服务：不记忆会话上下文，不做识别，不做对话编排。上一句与下一句之间
-没有隐式韵律延续，跨句音色一致性由服务端的音色锚定机制保证（见 §7.3）。
-
-- **路径 A**：一次 `text` 入，一整个 `wav` 出。无进度、无流式，拒绝 `format != wav`。
-- **路径 B**：文本按句 / 段落切分，每段独立合成，音频按播放速率 1:1 匀速下发，段与段之间做
-  交叉淡化拼接，减少「一段一断」的听感。
-
-## 2. 认证
-
-| 路径 | 携带方式 |
+| 项 | 说明 |
 | --- | --- |
-| HTTP | `Authorization: Bearer <key>` |
-| WebSocket | `Authorization: Bearer <key>`，或子协议 `Sec-WebSocket-Protocol: tts, bearer.<key>` |
+| 请求体 | `application/json`（上传音色为 `multipart/form-data`） |
+| 下行音频 | 默认 24 kHz、单声道、16 bit（`s16le`） |
+| 最大上下文 | `max_model_len = 4096`（含提示与音频 token） |
+| 音色 | 9 个预置说话人，见 §2 |
+| 情感 / 风格 | `instructions` 自然语言指令，上限 500 字符 |
+| 流式 | 支持原始音频分块（`pcm` / `wav`）与 SSE 事件两种 |
+| 语速 | 非流式 0.25–4.0；**流式必须为 1.0** |
+| 模型名 | 请求里 `model` 可省略；填写时用 `Qwen3-TTS-12Hz-1.7B-CustomVoice` |
 
-Key 校验失败：HTTP 返回 `401`，WebSocket 以 `4401` 关闭。
+## 2. 预置音色
 
-## 3. 音色列表
-
-`GET /v1/tools/tts/voices` 返回可用音色（无需请求体）：
-
-```json
-{"voices": [{"voice_id": "vivian", "description": "Bright young female", "language": "zh"}]}
-```
-
-| voice_id | 说明 | 语言 |
-| --- | --- | --- |
-| `vivian` | 明亮年轻女声（默认） | zh |
-| `serena` | 温柔柔和年轻女声 | zh |
-| `uncle_fu` | 深沉成熟男声 | zh |
-| `dylan` | 清晰北京男声 | zh-beijing |
-| `eric` | 活泼成都男声 | zh-sichuan |
-| `ryan` | 活力男声 | en |
-| `aiden` | 美式男声 | en |
-| `ono_anna` | 轻快日语女声 | ja |
-| `sohee` | 表现力韩语女声 | ko |
-| `stella` | `vivian` 的别名 | zh |
-| `tide` | `uncle_fu` 的别名 | zh |
-
-`voice_id` 缺省时使用 `vivian`；无法识别的字符串返回 `invalid_input`（HTTP 400 /
-`finish(invalid_input)`）。
-
-## 4. 路径 A —— `POST /v1/tools/tts`
-
-一次性合成整段文本，返回完整 WAV。
-
-### 4.1 请求
-
-`Content-Type: application/json`：
-
-| 字段 | 类型 | 必填 | 默认 | 说明 |
-| --- | --- | --- | --- | --- |
-| `text` | string | 是 | — | 要合成的文本（也接受 `input` 作为别名） |
-| `format` | string | 否 | `wav` | **仅支持 `wav`**；其他值 → `invalid_input` |
-| `filter_markdown` | bool | 否 | `true` | 剥离 Markdown（代码块 / 加粗 / 链接 / 标题）再朗读 |
-| `language` | string | 否 | `auto` | 见 §6.1 |
-| `speed` | number | 否 | `1.0` | 语速，范围 `[0.25, 4.0]` |
-| `voice_id` | string | 否 | `vivian` | 见 §3 |
-| `instructions` | string | 否 | — | 语气 / 风格指令，透传后端 |
+`GET /v1/audio/voices` 返回：
 
 ```json
-{"text": "你好，欢迎使用语音服务。", "voice_id": "vivian", "speed": 1.0}
+{"voices":["aiden","dylan","eric","ono_anna","ryan","serena","sohee","uncle_fu","vivian"],"uploaded_voices":[]}
 ```
 
-### 4.2 响应
-
-- 成功：`200`，`Content-Type: audio/wav`，body 为完整 WAV（24 kHz / 16-bit / 单声道）。
-- 响应头 `X-Request-Id`：本次请求 ID，用于对账排查。
-
-### 4.3 错误
-
-| HTTP | code | 场景 |
+| key | 音色描述 | 语言 |
 | --- | --- | --- |
-| 400 | `invalid_input` | body 非 JSON、`text` 缺失 / 非字符串、无有效文本、`format != wav`、`speed` 非法、`voice_id` 未知、文本超长 |
-| 401 | `unauthorized` | Key 缺失或无效 |
-| 503 | `busy` | 并发超限 |
-| 504 | `service_error` | 后端不可达 / 返回空音频 / 超时 |
+| `vivian` | 明亮、微沙哑的年轻女声 | 中文 |
+| `serena` | 温暖、温柔的年轻女声 | 中文 |
+| `uncle_fu` | 低沉醇厚的中年男声 | 中文 |
+| `dylan` | 清亮自然的年轻男声 | 北京话 |
+| `eric` | 略带沙哑、活泼的男声 | 四川话 |
+| `ryan` | 节奏感强的男声 | 英文 |
+| `aiden` | 阳光美式男声 | 英文 |
+| `ono_anna` | 轻快俏皮的日本女声 | 日语 |
+| `sohee` | 温柔、富情感的韩国女声 | 韩语 |
+
+音色与语言匹配时效果最好；跨语言也能合成，但口音会受音色原生语言影响。
+
+## 3. 端点清单
+
+| 方法 | 路径 | 作用 |
+| --- | --- | --- |
+| GET | `/v1/models` | 模型列表 |
+| POST | `/v1/audio/speech` | 单条语音合成（非流式 / 流式 / SSE） |
+| POST | `/v1/audio/speech/batch` | 批量合成（一次多句） |
+| GET | `/v1/audio/voices` | 音色列表 |
+| POST | `/v1/audio/voices` | 上传自定义音色（multipart） |
+| DELETE | `/v1/audio/voices/{name}` | 删除已上传音色 |
+
+## 4. POST /v1/audio/speech
+
+### 4.1 请求参数
+
+| 字段 | 类型 | 默认 | 说明 |
+| --- | --- | --- | --- |
+| `input` | string | 必填 | 要朗读的文本 |
+| `model` | string | 可省 | 建议 `Qwen3-TTS-12Hz-1.7B-CustomVoice` |
+| `voice` | string | `vivian` | 预置音色 key（见 §2） |
+| `instructions` | string | 无 | 情感 / 风格指令，如「用特别开心的语气说」；≤ 500 字符 |
+| `task_type` | enum | `CustomVoice` | `CustomVoice` / `VoiceDesign` / `Base`；本服务使用 `CustomVoice` |
+| `language` | string | `Auto` | 如 `Chinese` / `English` / `Auto` |
+| `response_format` | enum | `wav` | `wav` / `pcm` / `flac` / `mp3` / `opus` |
+| `speed` | number | `1.0` | 0.25–4.0；**流式时必须为 1.0 或省略** |
+| `stream` | bool | `false` | 是否流式返回 |
+| `stream_format` | enum | 见说明 | `sse`（默认，`stream=true` 时）或 `audio`（原始 pcm/wav 字节流） |
+| `seed` | int | 无 | 随机种子 |
+| `max_new_tokens` | int | 无 | 生成 token 上限 |
+| `initial_codec_chunk_frames` | int | 无 | 首包 codec 帧数（降低首包延迟） |
+| `non_streaming_mode` | bool | 模型默认 | CustomVoice 默认 `true`；改为 `false` 可走流式 prompt 构造 |
+| `word_timestamps` | bool | `false` | 是否返回词级时间戳（需强制对齐，开销更大） |
+| `extra_params` | object | 无 | 透传参数 |
+
+> 参考音频克隆（`ref_audio` / `ref_text` / `x_vector_only_mode` 等）仅 `task_type=Base`
+> 支持；本 CustomVoice 服务不接受这些字段。本接口也不支持 `ambient_sound`、
+> `duration_seconds` 等环境音生成参数。
+
+### 4.2 非流式响应
+
+- `response_format=wav` → `Content-Type: audio/wav`，返回完整 WAV（44 字节头 + 24 kHz s16le）
+- `response_format=pcm` → `Content-Type: audio/pcm`，裸 `s16le` 字节
+- 失败返回 JSON：`{"error":{"message":"...","type":"BadRequestError","param":null,"code":400}}`
+
+### 4.3 流式响应（`stream=true` + `stream_format=audio`）
+
+- `Content-Type` 为 `audio/pcm`（或 `audio/wav`，WAV 头里长度为占位值 `0xFFFFFFFF`）
+- `Transfer-Encoding: chunked`，按生成进度下发；客户端应按奇数字节边界容错拼接
+- `speed` 必须为 1.0；`response_format` 只能是 `pcm` 或 `wav`
+
+### 4.4 SSE 响应（`stream=true` 且不指定 `stream_format`）
+
+```text
+event: speech.audio.delta
+data: {"type":"speech.audio.delta","audio":"<base64>","response_format":"wav"}
+
+event: speech.audio.done
+data: {"type":"speech.audio.done","usage":{"input_tokens":3,"output_tokens":13,"total_tokens":16,"input_token_details":{"text_tokens":3,"audio_tokens":0}}}
+```
+
+`speech.audio.delta` 中的 `audio` 是 base64 音频分片，`response_format` 指明分片格式。
+
+## 5. 调用示例
+
+以下示例把 `$BASE_URL` 换成部署方提供的基础地址。
+
+### 5.1 基本合成（WAV）
+
+```bash
+curl -s -o out.wav -X POST "$BASE_URL/v1/audio/speech" \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "model": "Qwen3-TTS-12Hz-1.7B-CustomVoice",
+    "voice": "vivian",
+    "input": "今天下午三点，我们在大会议室开产品评审会。"
+  }'
+```
+
+### 5.2 指定情感
+
+```bash
+curl -s -o happy.wav -X POST "$BASE_URL/v1/audio/speech" \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "voice": "vivian",
+    "instructions": "用特别开心的语气说",
+    "input": "太好了，我们成功啦！"
+  }'
+```
+
+### 5.3 流式 PCM（边合成边播）
+
+```bash
+curl -sN -o out.pcm -w 'ttfb=%{time_starttransfer}s total=%{time_total}s\n' \
+  -X POST "$BASE_URL/v1/audio/speech" \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "voice": "serena",
+    "input": "这是一段用于验证流式播放的测试文字。",
+    "stream": true,
+    "stream_format": "audio",
+    "response_format": "pcm"
+  }'
+```
+
+前端拿到 PCM 后按 24 kHz s16le 转 Float32，用 Web Audio 排队播放即可。
+
+### 5.4 SSE
+
+```bash
+curl -sN -X POST "$BASE_URL/v1/audio/speech" \
+  -H 'Content-Type: application/json' \
+  -d '{"voice":"vivian","input":"测试 SSE 事件。","stream":true}'
+```
+
+### 5.5 英文音色
+
+```bash
+curl -s -o en.wav -X POST "$BASE_URL/v1/audio/speech" \
+  -H 'Content-Type: application/json' \
+  -d '{"voice":"ryan","input":"Good morning everyone, welcome to the product launch!"}'
+```
+
+### 5.6 Python（requests）
+
+```python
+import requests
+
+r = requests.post(
+    "$BASE_URL/v1/audio/speech",
+    json={"voice": "vivian", "input": "你好，这是接口测试。", "instructions": "用温柔亲切的语气说"},
+    timeout=120,
+)
+r.raise_for_status()
+open("out.wav", "wb").write(r.content)
+```
+
+### 5.7 流式 Python
+
+```python
+import requests
+
+with requests.post(
+    "$BASE_URL/v1/audio/speech",
+    json={
+        "voice": "vivian",
+        "input": "边合成边播放测试。" * 10,
+        "stream": True,
+        "stream_format": "audio",
+        "response_format": "pcm",
+    },
+    stream=True,
+    timeout=300,
+) as r:
+    r.raise_for_status()
+    for chunk in r.iter_content(8192):
+        if chunk:
+            pass  # 24 kHz s16le，交给播放队列
+```
+
+## 6. POST /v1/audio/speech/batch
+
+一次请求合成多句，逐条覆盖可选参数。
+
+### 请求
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `model` | string | 可省 |
+| `items` | array | 必填，≥1 项；每项结构同 `speech` 参数（`input` 必填，可覆盖 `voice` / `instructions` / `response_format` / `speed` / `task_type` / `language` / `max_new_tokens` / `initial_codec_chunk_frames` / `non_streaming_mode`） |
+| `voice` / `instructions` / `response_format` / `speed` / `task_type` / `language` | 同 speech | 作为各项默认值 |
+
+```bash
+curl -s -X POST "$BASE_URL/v1/audio/speech/batch" \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "voice": "vivian",
+    "items": [
+      {"input": "第一句。"},
+      {"input": "第二句。", "voice": "serena"}
+    ]
+  }'
+```
+
+### 响应
+
+```json
+{
+  "id": "speech-batch-xxxxxxxx",
+  "results": [
+    {"index": 0, "status": "success", "audio_data": "<base64>"},
+    {"index": 1, "status": "success", "audio_data": "<base64>"}
+  ]
+}
+```
+
+`audio_data` 按各项 `response_format` 编码（默认 WAV 的 base64）。批量接口为**非流式**。
+
+## 7. 音色管理接口
+
+### GET /v1/audio/voices
+
+返回预置音色与已上传音色：
+
+```json
+{"voices":["aiden","dylan","eric","ono_anna","ryan","serena","sohee","uncle_fu","vivian"],"uploaded_voices":[]}
+```
+
+### POST /v1/audio/voices（multipart）
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `name` | string | 音色名（必填） |
+| `audio_sample` | file | 参考音频文件 |
+| `ref_text` | string | 参考音频文本（可选） |
+| `speaker_embedding` | string | 说话人向量（可选，替代音频） |
+| `speaker_description` | string | 音色描述（可选） |
+| `consent` | string | 授权声明（必填） |
+
+```bash
+curl -s -X POST "$BASE_URL/v1/audio/voices" \
+  -F 'name=myvoice' -F 'consent=authorized' \
+  -F 'audio_sample=@ref.wav'
+```
+
+> 本接口为 CustomVoice 服务，预置音色固定为 9 个；上传音色主要用于 `task_type=Base`
+> 的克隆场景。
+
+### DELETE /v1/audio/voices/{name}
+
+删除已上传音色及其缓存。
+
+## 8. 错误与限制
+
+### 8.1 常见错误
+
+| HTTP | 报错样例 | 原因 |
+| --- | --- | --- |
+| 400 | `Instructions too long (max 500 characters)` | `instructions` 超 500 字符 |
+| 400 | `Speed adjustment is not supported when streaming. Set speed=1.0 or omit it.` | 流式时改了语速 |
+| 400 | `This model does not support CustomVoice task (no speakers configured)` | 请求打到了 Base 任务服务 |
+| 400 | `Base task requires non-empty 'ref_text' ... unless 'x_vector_only_mode' is enabled` | Base 任务缺参考文本 |
+| 400 | `ref_audio must be a URL (http/https), base64 data URL (data:...), or file URI (file://...)` | 参考音频格式不对 |
+| 400 | `Invalid or unsupported audio file` | 参考音频不可解码 |
+| 404 | `Not Found` | 路径错误 |
+| 500 | `service_error` 类信息 | 引擎 / 显存异常，查服务日志 |
 
 错误体统一为：
 
 ```json
-{"error": {"code": "invalid_input", "message": "..."}, "request_id": "..."}
+{"error":{"message":"...","type":"BadRequestError","param":null,"code":400}}
 ```
 
-## 5. 路径 B —— `WebSocket /v1/tools/tts`
+### 8.2 资源与限制
 
-对话式流式合成。连接建立后可多次 `text` 增量喂入，服务端按句 / 段落切分后逐段合成、逐帧下发。
-
-### 5.1 握手（query 参数）
-
-| 参数 | 默认 | 说明 |
-| --- | --- | --- |
-| `format` | `pcm` | `pcm` 或 `opus`；其他值 → 关闭连接 |
-| `voice_id` | `vivian` | 见 §3 |
-| `filter_markdown` | `true` | 同 §4.1 |
-| `language` | `auto` | 见 §6.1 |
-| `speed` | `1.0` | 范围 `[0.25, 4.0]` |
-
-```text
-wss://<host>/v1/tools/tts?format=pcm&voice_id=vivian
-```
-
-### 5.2 客户端 → 服务端
-
-| 事件 | 载荷 | 说明 |
-| --- | --- | --- |
-| `text` | `{"event":"text","text":"..."}` | 追加一段文本，可多次发送 |
-| `finish_text` | `{"event":"finish_text"}` | 结束输入，冲刷剩余缓冲并合成 |
-| `cancel` | `{"event":"cancel"}` | 扩展事件：中断在途合成、清空缓冲，服务端回 `finish(code=success, message=cancelled)` |
-
-`text` 只读 `payload.text`；空串或纯标点 / 纯空白片段会被丢弃（不计费、不触发合成）。
-
-`finish_text` 只表示这轮最后一个文字包，不是「等它才开始出声」：服务端收到完整句就开始下发音频。
-
-### 5.3 服务端 → 客户端
-
-| 类型 | 说明 |
+| 项 | 值 |
 | --- | --- |
-| 二进制帧 | 音频数据（格式见 §5.4） |
-| `{"event":"finish","code":"...","message":"...","request_id":"..."}` | 会话终态（见 §5.5） |
+| max_model_len | 4096 |
+| instructions 上限 | 500 字符 |
+| 流式语速 | 固定 1.0 |
+| 下行采样率 | 24 kHz 单声道 s16le |
+| 并发 | 受部署规格限制，实际并发请以部署方说明为准 |
 
-### 5.4 音频帧格式
+## 9. 与 Base 任务的差异
 
-- `format=pcm`：**24 kHz / s16le / 单声道**，按 2880 字节（约 60 ms）一片下发。
-- 下行按播放时钟 **1:1 匀速**：每秒约 48000 字节，端侧小缓冲不会被灌爆；合成快于播放时按片补发，
-  落后过多时豁免追帧，避免突发。
-- 段间拼接：每段开头约 80–90 ms 静音会被裁剪，段尾保留 40 ms 与下一段头做线性交叉淡化，
-  消除「一段一断」。
-
-### 5.5 finish 码
-
-| code | 触发 |
-| --- | --- |
-| `success` | 正常结束（含 `cancel` 之后） |
-| `invalid_input` | 事件非 JSON、无有效文本、`speed` 非法、`voice_id` 未知、文本超长 |
-| `input_timeout` | 连接建立后空闲超时（默认 60 s）内无文本 |
-| `service_error` | 后端不可达 / 合成失败 / 单段冲刷超时 / 会话超总时长 |
-| `busy` | 连接建立时并发超限 |
-| `rate_limited` | 限流 |
-
-`service_error` / `rate_limited` / `busy` 会附带 `retry_after_ms`（默认 600），供调用方退避重试。
-
-### 5.6 句子切分与合成启动时机
-
-- **第一句立即合成**：收到第一个完整句子边界（`。！？!?．.` 或换行）即启动首段合成，逗号
-  （`，,、`）不是边界，不会单独拆段。
-- **后续按段落批量**：首段之后累计满 3 个句尾或 80 字才冲刷一段，减少韵律重置次数；末尾不完整
-  的小句始终留在缓冲，不半句送合成。
-- **空闲冲刷**：客户端停顿约 0.8 s 时仍只冲刷完整句，未完成小句继续缓冲。
-- 每个分段独立合成一次，段与段之间靠 §5.4 的裁剪 + 交叉淡化拼接。
-
-### 5.7 超时与限流
-
-| 项 | 默认 | 说明 |
+| 项 | CustomVoice（本文） | Base |
 | --- | --- | --- |
-| 空闲超时 | 60 s | 无任何消息即关闭（`input_timeout`） |
-| 单连接最长 | 1800 s | 超过后 `service_error` |
-| 保活间隔 | 25 s | 服务端 ping |
-| 全局并发 | 50 | 超出返回 `busy` |
-| 单连接计费字符 | 10000 | 累计上限，超出 `invalid_input` |
-| 单段冲刷超时 | 45 s | 随文本长度放大 |
+| 音色 | 9 个预置 `voice` | 参考音频克隆 `ref_audio` |
+| `task_type` | `CustomVoice` | `Base` |
+| 情感控制 | `instructions` 效果好 | 以参考音频语气为主 |
+| 适合场景 | 多音色、带情绪朗读、演示 | 特定说话人克隆 |
 
-## 6. 语言与计费
+## 10. FAQ
 
-### 6.1 language 取值
+**Q：为什么传 `voice=vivian` 报 no speakers configured？**
+A：说明请求打到了 Base 任务服务。CustomVoice 服务才支持预置音色。
 
-`auto`（默认自动检测）、`zh`、`en`、`ja`、`ko`、`fr`、`de`、`it`、`pt`、`ru`、`es`、
-`zh-beijing`（北京话）、`zh-sichuan`（四川话），以及对应英文名（`Chinese`、`English` 等）。
+**Q：为什么流式时听不到调整语速的效果？**
+A：流式不支持 `speed`，传非 1.0 会直接 400。
 
-### 6.2 计费口径
+**Q：为什么英文用中文音色读起来口音重？**
+A：音色有原生语言，英文建议 `ryan` / `aiden`，日文 `ono_anna`，韩文 `sohee`。
 
-按 DeepSeek 风格计费：**CJK 字符计 2，其余字符计 1**。CJK 覆盖基本区、扩展 A、兼容表意、
-扩展 B–F（码点 `0x3400–0x4DBF`、`0x4E00–0x9FFF`、`0xF900–0xFAFF`、`0x20000–0x2FA1F`）。
-累计超过单连接上限（默认 10000）返回 `invalid_input`。
+**Q：能克隆自己的声音吗？**
+A：需要 Base 任务类型的 `ref_audio` 克隆能力；CustomVoice 只能用 9 个预置音色。
 
-## 7. 实现说明
-
-### 7.1 音色与合成单元
-
-`voice_id` 对应一套预置音色，服务端按「一次合成」为单位组织音频；多段合成时通过固定的音色锚点
-保持跨段一致，而不是每段独立采样。
-
-### 7.2 生成长度约束
-
-服务端按文本长度限制单段生成的音频帧数，避免个别文本触发异常长静音；同时以墙钟超时作为兜底，
-超时后按 `service_error` 结束。
-
-### 7.3 跨段一致性
-
-- 路径 B 第一段使用 `voice_id` 对应音色起头，后续段锚定第一段输出的固定长度音频作为参考，
-  不做滚动链，避免逐段漂移。
-- 第一段合成失败或产出空音频时不固化锚点，后续段回退到 `voice_id` 默认音色。
-
-## 8. 已知约束
-
-- 音色存在轻微偏差：预置音色的复现与原始录音会有少量差异，换来的是跨段一致与单模型服务。
-- `voice_id` 语义是「选择一套预置音色」，不是任意说话人克隆；别名（`stella` / `tide`）映射不变。
-- 长文本建议拆成段落分批发送（路径 B），既降低首音延迟，也避免单段触发冲刷超时。
-
-## 9. 最小示例
-
-### 9.1 整段合成（curl）
-
-```bash
-curl -fsS "$BASE_URL/v1/tools/tts" \
-  -H "Authorization: Bearer $API_KEY" \
-  -H "Content-Type: application/json" \
-  -d '{"text":"你好，欢迎使用语音服务。","voice_id":"vivian"}' \
-  --output speech.wav
-```
-
-### 9.2 Python（实时流式）
-
-```python
-import asyncio, json
-import websockets
-
-URL = "wss://<host>/v1/tools/tts?format=pcm&voice_id=vivian"
-KEY = "<KEY>"
-
-async def main():
-    pcm = bytearray()
-    async with websockets.connect(
-        URL, subprotocols=[f"tts", f"bearer.{KEY}"], max_size=None
-    ) as ws:
-        await ws.send(json.dumps({"event": "text", "text": "你好，欢迎使用语音服务。"}))
-        await ws.send(json.dumps({"event": "finish_text"}))
-        while True:
-            msg = await ws.recv()
-            if isinstance(msg, bytes):
-                pcm.extend(msg)          # 24 kHz / s16le / 单声道
-                continue
-            ev = json.loads(msg)
-            if ev.get("event") == "finish":
-                print("---", ev.get("code"), len(pcm))
-                break
-
-    # 直接存成裸 PCM；如需 WAV，自行加 24 kHz / 16-bit / 单声道头
-    open("speech.pcm", "wb").write(pcm)
-
-asyncio.run(main())
-```
-
-### 9.3 浏览器
-
-```js
-const ws = new WebSocket(
-  `wss://${location.host}/v1/tools/tts?format=pcm&voice_id=vivian`,
-  ["tts", `bearer.${apiKey}`]
-);
-ws.binaryType = "arraybuffer";
-ws.onmessage = (ev) => {
-  if (typeof ev.data === "string") {
-    console.log(JSON.parse(ev.data));
-  } else {
-    playPcm24k(ev.data);             // 交给播放队列
-  }
-};
-ws.onopen = () => {
-  ws.send(JSON.stringify({ event: "text", text: "你好，欢迎使用语音服务。" }));
-  ws.send(JSON.stringify({ event: "finish_text" }));
-};
-```
+**Q：返回的 WAV 是多大采样率？**
+A：固定 24 kHz、单声道、16 bit。
